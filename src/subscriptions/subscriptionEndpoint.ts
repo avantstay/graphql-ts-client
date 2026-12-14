@@ -34,7 +34,9 @@ async function connectWithRetry(call: PreparedCall, signal: AbortSignal): Promis
     const response = await openSubscription({
       url: call.url,
       headers: { ...call.clientConfig.headers, ...requestHeaders },
-      body: { query: call.query, variables: call.variables, operationName: call.alias },
+      body: call.documentId
+        ? { documentId: call.documentId, variables: call.variables, operationName: call.alias }
+        : { query: call.query, variables: call.variables, operationName: call.alias },
       signal,
     })
     const retryBudget = { unauthorized: unauthorizedRetries > 0, errors: 0 }

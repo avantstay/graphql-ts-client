@@ -83,20 +83,34 @@ describe('generated typings', () => {
   it('types the generated factory transport and preserves endpoint projection', () => {
     expect(
       diagnosticsFor(`
-      import { createSample } from './sample'
+      import { createSample, typesTree } from './sample'
+      const tree: Record<string, any> = typesTree
       const isolated = createSample({ transport: async request => {
         const url: string = request.url
         const query: string = request.body.query
         const name: string = request.body.operationName
         const header: string = request.headers['X-Client']
         const params: { _q: string; _retrial?: number } = request.params
-        void [url, query, name, header, params, request.body.variables]
+        void [url, query, name, header, params, request.body.variables, tree]
+        return { status: 200, headers: {}, data: { data: { user: { id: 'u1' } } } }
+      } })
+      const persisted = createSample({ persistedTransport: async request => {
+        const idOrQuery: string = 'documentId' in request.body && request.body.documentId ? request.body.documentId : request.body.query!
+        void idOrQuery
         return { status: 200, headers: {}, data: { data: { user: { id: 'u1' } } } }
       } })
       async function probe() {
         const result = await isolated.queries.user.raw({ __retry: false, __args: { id: 'u1' }, id: true })
+        const persistedResult = await persisted.queries.user.raw({
+          __retry: false,
+          __documentId: 'voyage~sha~hash',
+          __persistedAllArgs: [''],
+          __args: { id: 'u1' },
+          id: true,
+        })
         const id: string = result.data.id
-        return id
+        const persistedId: string = persistedResult.data.id
+        return id + persistedId
       }
     `)
     ).toEqual([])

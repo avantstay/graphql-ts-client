@@ -1,4 +1,6 @@
 export { generateTypescriptClient, generateTypescriptClientFromSDL } from './generateTypescriptClient'
+export { jsonToGraphQLQuery, extractPersistedVariables } from './jsonToGraphQLQuery'
+export type { JsonToGraphQLQueryOptions, SerializedGraphQLQuery } from './jsonToGraphQLQuery'
 
 export * from './types'
 export * from './settle'

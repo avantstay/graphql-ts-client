@@ -354,3 +354,172 @@ describe('subscriptions generator output', () => {
     }
   })
 })
+
+describe('persisted documents generator & runtime', () => {
+  const sdl = `
+    enum SortOrder { ASC DESC }
+    type Query { bookings(id: ID!, sortOrder: SortOrder! = DESC, filter: String): [Booking!]! }
+    type Subscription { bookingUpdated(id: ID!): Booking! }
+    type Booking { id: ID! }
+  `
+  const output = generateTypescriptClientFromSDL(sdl, {
+    endpoint: 'https://sample.endpoint.com/graphql',
+    clientName: 'persistedClient',
+    skipCache: true,
+  })
+
+  it('strips trailing ! on non-null args with schema defaults and exports typesTree', () => {
+    const modExports: Record<string, any> = {}
+    new Function('require', 'exports', output.js)(require, modExports)
+    expect(modExports.typesTree.Query.bookings.__args).toEqual({
+      id: 'ID!',
+      sortOrder: 'SortOrder',
+      filter: 'String',
+    })
+  })
+
+  it('preserves arguments named constructor and toString in generated typesTree and persisted calls', async () => {
+    const protoOutput = generateTypescriptClientFromSDL(
+      'type Query { probe(id: ID!, constructor: String, toString: String): String }',
+      { endpoint: 'https://sample.endpoint.com/graphql', clientName: 'protoClient', skipCache: true }
+    )
+    const modExports: Record<string, any> = {}
+    new Function('require', 'exports', protoOutput.js)(require, modExports)
+    expect(modExports.typesTree.Query.probe.__args).toEqual({
+      id: 'ID!',
+      constructor: 'String',
+      toString: 'String',
+    })
+
+    const sent: any[] = []
+    const client = modExports.createProtoClient({
+      persistedTransport: async (request: any) => {
+        sent.push(request.body)
+        return { status: 200, headers: {}, data: { data: { probe: 'ok' } } }
+      },
+    })
+    await client.queries.probe({
+      __documentId: 'voyage~sha~p1',
+      __persistedAllArgs: [''],
+      __args: { id: '1' },
+    })
+    await client.queries.probe({
+      __documentId: 'voyage~sha~p1',
+      __persistedAllArgs: [''],
+      __args: { id: '2', constructor: 'custom-ctor', toString: 'custom-str' },
+    })
+    expect(sent[0].variables).toEqual({ id: '1' })
+    expect(sent[1].variables).toEqual({ id: '2', constructor: 'custom-ctor', toString: 'custom-str' })
+  })
+
+  it('sends documentId without query for HTTP requests and SSE subscriptions', async () => {
+    const modExports: Record<string, any> = {}
+    new Function('require', 'exports', output.js)(require, modExports)
+
+    const seenRequests: any[] = []
+    const listenerEvents: any[] = []
+    const httpClient = modExports.createPersistedClient({
+      persistedTransport: async (request: any) => {
+        seenRequests.push(request)
+        return { status: 200, headers: {}, data: { data: { bookings: [{ id: 'b1' }] } } }
+      },
+    })
+    httpClient.addRequestListener((info: any) => listenerEvents.push(info))
+
+    const rows = await httpClient.queries.bookings({
+      __documentId: 'voyage~sha1~hash1',
+      __persistedAllArgs: [''],
+      __args: { id: 'b1' },
+      id: true,
+    })
+
+    expect(rows).toEqual([{ id: 'b1' }])
+    expect(seenRequests[0].body).toEqual({
+      documentId: 'voyage~sha1~hash1',
+      variables: { id: 'b1' },
+      operationName: 'bookings',
+    })
+    expect('query' in seenRequests[0].body).toBe(false)
+    expect(listenerEvents[0]).toMatchObject({
+      queryName: 'bookings',
+      query: '',
+      documentId: 'voyage~sha1~hash1',
+      variables: { id: 'b1' },
+    })
+
+    // Legacy OperationTransport (which expects a required query string) fails loudly if given __documentId.
+    const legacyClient = modExports.createPersistedClient({
+      transport: async () => ({ status: 200, headers: {}, data: { data: { bookings: [] } } }),
+    })
+    await expect(
+      legacyClient.queries.bookings({
+        __documentId: 'voyage~sha1~hash1',
+        __args: { id: 'b1' },
+        id: true,
+      })
+    ).rejects.toThrow(/persistedTransport/)
+
+    // Empty or whitespace __documentId must be rejected instead of falling back to sending full query text.
+    await expect(
+      legacyClient.queries.bookings({
+        __documentId: '',
+        __args: { id: 'b1' },
+        id: true,
+      })
+    ).rejects.toThrow(/__documentId must be a non-empty string/)
+    await expect(
+      httpClient.queries.bookings({
+        __documentId: '   ',
+        __args: { id: 'b1' },
+        id: true,
+      })
+    ).rejects.toThrow(/__documentId must be a non-empty string/)
+
+    // Mutating caller-owned args after calling memo() must not corrupt in-flight persisted variables.
+    const mutableFilter = { ids: ['first'] }
+    const memoBodies: any[] = []
+    const memoClient = modExports.createPersistedClient({
+      persistedTransport: async (request: any) => {
+        memoBodies.push(request.body)
+        return { status: 200, headers: {}, data: { data: { bookings: [{ id: 'b1' }] } } }
+      },
+    })
+    memoClient.addRequestListener(async () => {
+      await Promise.resolve()
+    })
+    const pending = memoClient.queries.bookings.memo({
+      __documentId: 'voyage~sha1~hash1',
+      __args: { id: 'b1', filter: mutableFilter as any },
+      id: true,
+    })
+    mutableFilter.ids[0] = 'second'
+    await pending
+    expect(memoBodies[0].variables).toEqual({ id: 'b1', filter: { ids: ['first'] } })
+
+    const server = await startSubscriptionServer()
+    try {
+      server.respondWith(() => ({
+        headers: { 'content-type': sse.contentType },
+        chunks: [sse.next({ data: { bookingUpdated: { id: 'b1' } } }), sse.complete],
+      }))
+      const subClient = modExports.createPersistedClient({ url: server.url })
+      const events: any[] = []
+      for await (const event of subClient.subscriptions.bookingUpdated({
+        __documentId: 'voyage~sha1~sub1',
+        __args: { id: 'b1' },
+        id: true,
+      })) {
+        events.push(event)
+      }
+      expect(events).toEqual([{ id: 'b1' }])
+      expect(server.requests[0].body).toEqual({
+        documentId: 'voyage~sha1~sub1',
+        variables: { id: 'b1' },
+        operationName: 'bookingUpdated',
+      })
+      expect('query' in server.requests[0].body).toBe(false)
+    } finally {
+      await server.stop()
+    }
+  })
+})

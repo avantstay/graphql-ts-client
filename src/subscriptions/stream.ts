@@ -28,7 +28,7 @@ function resolveFetch(): typeof fetch {
 export async function openSubscription(options: {
   url: string
   headers: Headers
-  body: { query: string; variables: unknown; operationName: string }
+  body: { query?: string; documentId?: string; variables: unknown; operationName: string }
   signal: AbortSignal
 }): Promise<SubscriptionResponse> {
   const response = await resolveFetch()(options.url, {
