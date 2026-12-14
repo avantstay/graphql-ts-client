@@ -20,6 +20,7 @@ async function postOperation({
   requestHeaders,
   queryName,
   query,
+  documentId,
   variables,
   trial,
 }: {
@@ -28,30 +29,44 @@ async function postOperation({
   requestHeaders: { [_key: string]: any }
   queryName: string
   query: string
+  documentId?: string
   variables: { [_key: string]: any }
   trial: number
 }) {
   const infoParams = { _q: queryName, ...(trial > 0 ? { _retrial: trial + 1 } : {}) }
-  const body = { query, variables, operationName: queryName }
-  const request = {
-    url: client.url,
-    body,
-    params: infoParams,
-    headers: { 'Content-Type': 'application/json', ...client.headers, ...requestHeaders },
+  const headers = { 'Content-Type': 'application/json', ...client.headers, ...requestHeaders }
+  const body = documentId
+    ? { documentId, variables, operationName: queryName }
+    : { query, variables, operationName: queryName }
+  let transportResponse: { data?: GraphQLResponseBody; headers: any; status: number }
+  if (client.persistedTransport) {
+    transportResponse = await client.persistedTransport({
+      url: client.url,
+      body,
+      params: infoParams,
+      headers,
+    })
+  } else if (client.transport) {
+    if (documentId) {
+      throw new Error(
+        'Persisted operations require persistedTransport or the default HTTP transport; OperationTransport expects a query string'
+      )
+    }
+    transportResponse = await client.transport({
+      url: client.url,
+      body: { query, variables, operationName: queryName },
+      params: infoParams,
+      headers,
+    })
+  } else {
+    transportResponse = await axios.post(client.url, body, {
+      params: infoParams,
+      headers,
+      validateStatus: () => true,
+    })
   }
-  const {
-    data: responseData = {},
-    headers,
-    status,
-  } = client.transport
-    ? await client.transport(request)
-    : await axios.post(client.url, body, {
-        params: request.params,
-        headers: request.headers,
-        validateStatus: () => true,
-      })
 
-  return { responseData, headers, status }
+  return { responseData: transportResponse.data ?? {}, headers: transportResponse.headers, status: transportResponse.status }
 }
 
 /** Classifies one attempt's payload and assembles the response the endpoint layer reads. */
@@ -104,6 +119,7 @@ export type GraphqlRequestOptions = {
   /** The alias used in the document and as the root key of `data`. */
   queryName: string
   query: string
+  documentId?: string
   /** Produces the headers for each attempt; on a retry it receives the retry, so it can refresh credentials. */
   headersFor?: (retry?: RequestRetry) => Promise<Headers>
   variables: { [_key: string]: any }
@@ -122,6 +138,7 @@ export async function graphqlRequest({
   queryName,
   client,
   query,
+  documentId,
   headersFor = async () => ({}),
   variables,
   failureMode,
@@ -133,14 +150,14 @@ export async function graphqlRequest({
 
   for (let trial = 0; ; trial++) {
     const requestHeaders = await headersFor(retry)
-    const attempt = await postOperation({ axios, client, requestHeaders, queryName, query, variables, trial })
+    const attempt = await postOperation({ axios, client, requestHeaders, queryName, query, documentId, variables, trial })
     const built = buildResponse(attempt, queryName, errorsParser)
     response = built.response
 
     const next = nextRetry(attempt.status, built.classification, budget)
     if (!next) break
     budget = next.budget
-    if (next.kind === 'error') await beforeErrorRetry(client, { queryName, query, variables, response })
+    if (next.kind === 'error') await beforeErrorRetry(client, { queryName, query, documentId, variables, response })
     retry = { trial: trial + 1, previousResponse: response }
   }
 

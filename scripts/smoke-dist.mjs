@@ -213,6 +213,8 @@ function assertBrowserSafe(entry) {
 
 const BROWSER_RUNTIME_VALUES = [
   'resubscribe',
+  'jsonToGraphQLQuery',
+  'extractPersistedVariables',
   'GraphQLClientError',
   'MissingSourcesError',
   'isSettled',
@@ -283,11 +285,31 @@ async function packedGeneratedClients() {
       })
       client.setHeader('X-Client', 'packed')
       assert.equal(await client.queries.a({ __retry: false }), 'packed')
+      assert.equal(typeof clientModule.typesTree, 'object')
       assert.deepEqual(requests, [
         {
           url: 'https://packed.invalid/graphql',
           body: { query: 'query a { a  }', variables: {}, operationName: 'a' },
           headers: { 'Content-Type': 'application/json', 'X-Client': 'packed' },
+          params: { _q: 'a' },
+        },
+      ])
+      const persistedRequests = []
+      const persistedClient = clientModule.createSmokeApi({
+        persistedTransport: async request => {
+          persistedRequests.push(request)
+          return { status: 200, headers: {}, data: { data: { a: 'persisted' } } }
+        },
+      })
+      assert.equal(
+        await persistedClient.queries.a({ __retry: false, __documentId: 'voyage~sha~a', __args: { id: '1' } }),
+        'persisted'
+      )
+      assert.deepEqual(persistedRequests, [
+        {
+          url: 'https://packed.invalid/graphql',
+          body: { documentId: 'voyage~sha~a', variables: { id: '1' }, operationName: 'a' },
+          headers: { 'Content-Type': 'application/json' },
           params: { _q: 'a' },
         },
       ])
@@ -298,8 +320,15 @@ async function packedGeneratedClients() {
     fs.writeFileSync(
       probePath,
       `
-      import { createSmokeApi, smokeApi } from './client'
-      import type { OperationTransport, OperationTransportRequest, OperationTransportResponse, GeneratedClientOptions } from '${PUBLISHED_SPECIFIER}'
+      import { createSmokeApi, smokeApi, typesTree } from './client'
+      import { jsonToGraphQLQuery } from '${PUBLISHED_SPECIFIER}'
+      import type {
+        OperationTransport,
+        OperationTransportRequest,
+        OperationTransportResponse,
+        PersistedOperationTransport,
+        GeneratedClientOptions,
+      } from '${PUBLISHED_SPECIFIER}'
       import { getApiEndpointCreator } from '${PUBLISHED_SPECIFIER}/endpoint'
       const transport: OperationTransport = async (request: OperationTransportRequest): Promise<OperationTransportResponse> => {
         const query: string = request.body.query
@@ -319,10 +348,24 @@ async function packedGeneratedClients() {
         void [query, url, header, retry, serialized]
         return { status: 200, headers: {}, data: { data: { a: 'typed' } } }
       }
-      const options: GeneratedClientOptions = { url: 'https://runtime.invalid/graphql', transport }
+      const persistedTransport: PersistedOperationTransport = async request => {
+        const key: string = request.body.documentId ?? request.body.query
+        void key
+        return { status: 200, headers: {}, data: { data: { a: 'persisted' } } }
+      }
+      const serializedOp = jsonToGraphQLQuery({
+        kind: 'query',
+        queryName: 'a',
+        jsonQuery: {},
+        typesTree,
+        persisted: true,
+      })
+      const serializedQuery: string = serializedOp.query
+      const serializedVars: Record<string, unknown> = serializedOp.variables
+      const options: GeneratedClientOptions = { url: 'https://runtime.invalid/graphql', transport, persistedTransport }
       const client: typeof smokeApi = createSmokeApi(options)
       const result: Promise<string> = client.queries.a()
-      void [result, getApiEndpointCreator]
+      void [result, getApiEndpointCreator, serializedQuery, serializedVars]
       // @ts-expect-error a transport must return an HTTP status number
       createSmokeApi({ transport: async () => ({ status: 'wrong', headers: {} }) })
       // @ts-expect-error a runtime URL must be a string

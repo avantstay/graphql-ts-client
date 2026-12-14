@@ -12,9 +12,15 @@ export function logRequest(logInfo: LogInfo) {
     'color: #999'
   )
 
-  console.groupCollapsed(`%cQuery ${identifier}`, 'color: #999', identifierStyles)
-  console.log(logInfo.formatGraphQL(logInfo.query) + identifier, identifierStyles)
-  console.groupEnd()
+  if (logInfo.documentId) {
+    console.groupCollapsed(`%cDocumentId ${identifier}`, 'color: #999', identifierStyles)
+    console.log(logInfo.documentId + identifier, identifierStyles)
+    console.groupEnd()
+  } else {
+    console.groupCollapsed(`%cQuery ${identifier}`, 'color: #999', identifierStyles)
+    console.log(logInfo.formatGraphQL(logInfo.query) + identifier, identifierStyles)
+    console.groupEnd()
+  }
   console.groupCollapsed(`%cVariables ${identifier}`, 'color: #999', identifierStyles)
   console.log(JSON.stringify(logInfo.variables, null, '  ') + identifier, identifierStyles)
   console.groupEnd()

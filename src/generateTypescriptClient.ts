@@ -18,7 +18,6 @@ import {
 } from 'graphql'
 import kebabCase from 'lodash/kebabCase.js'
 import orderBy from 'lodash/orderBy.js'
-import set from 'lodash/set.js'
 import md5 from 'md5'
 import os from 'os'
 import path from 'path'
@@ -159,6 +158,8 @@ function gqlEndpointToCode(kind: OperationKind, endpoint: IntrospectionField, co
     kind === 'subscription' ? '__signal?: AbortSignal;' : '__retry?: boolean;',
     '__alias?: string;',
     '__url?: string;',
+    '__documentId?: string;',
+    '__persistedAllArgs?: readonly string[];',
     kind === 'mutation' ? `${SETTLED_SOURCES_DOC}${INPUT_TYPE_INDENT}__settledSources?: MutationSources;` : null,
     argsType ? `__args${argsType.optional ? '?' : ''}: ${argsType.alias}` : null,
   ].filter((line): line is string => line !== null)
@@ -257,16 +258,26 @@ type TypesTree = Record<string, Record<string, TypesTreeField>>
 
 /** Collects every field's argument types and the object type it resolves to, keyed by `Type.field`. */
 function buildTypesTree(types: IntrospectionObjectType[]): TypesTree {
-  const typesTree: TypesTree = {}
+  const typesTree: TypesTree = Object.create(null)
+  const ensureField = (typeName: string, fieldName: string): TypesTreeField => {
+    const typeEntry = (typesTree[typeName] ??= Object.create(null))
+    return (typeEntry[fieldName] ??= Object.create(null))
+  }
 
   types.forEach(type =>
     type.fields
       .filter(field => field.args && field.args.length)
       .forEach(field =>
         field.args.forEach(arg => {
-          const inputType = getGraphQLInputType(arg.type)
+          const rawInputType = getGraphQLInputType(arg.type)
+          // A non-null argument with a schema default accepts a nullable variable (GraphQL spec §5.8.5),
+          // allowing persisted operations to declare the variable while callers omit it to use the default.
+          const inputType =
+            arg.defaultValue !== null && arg.defaultValue !== undefined ? rawInputType.replace(/!$/, '') : rawInputType
           if (inputType) {
-            set(typesTree, `${type.name}.${field.name}.__args.${arg.name}`, inputType)
+            const fieldEntry = ensureField(type.name, field.name)
+            const argsEntry = (fieldEntry.__args ??= Object.create(null))
+            argsEntry[arg.name] = inputType
           }
         })
       )
@@ -276,7 +287,7 @@ function buildTypesTree(types: IntrospectionObjectType[]): TypesTree {
     type.fields.forEach(field => {
       const outputType = getGraphQLOutputType(field.type)
       if (outputType) {
-        set(typesTree, `${type.name}.${field.name}.__shape`, outputType)
+        ensureField(type.name, field.name).__shape = outputType
       }
     })
   )
@@ -288,7 +299,9 @@ function buildTypesTree(types: IntrospectionObjectType[]): TypesTree {
 function renderTypesTreeField(typesTree: TypesTree, fieldName: string, field: TypesTreeField): string {
   const cleanShapeType = field.__shape && field.__shape.replace(/[\[\]!?]/g, '')
   const fieldsCode =
-    field.__shape && typesTree.hasOwnProperty(cleanShapeType as string) ? `__fields: typesTree.${cleanShapeType},` : ''
+    field.__shape && Object.prototype.hasOwnProperty.call(typesTree, cleanShapeType as string)
+      ? `__fields: typesTree.${cleanShapeType},`
+      : ''
 
   const argsCode = field.__args
     ? `__args: {
@@ -324,12 +337,12 @@ function renderTypesTreeEntry(typesTree: TypesTree, typeName: string, fields: Re
     : ''
 }
 
-/** Emits the `const typesTree = { … }` declaration the generated client uses to resolve arguments and nested shapes. */
+/** Emits the `export const typesTree = { … }` declaration the generated client uses to resolve arguments and nested shapes. */
 function getTypesTreeCode(types: IntrospectionObjectType[]) {
   const typesTree = buildTypesTree(types)
 
   return `
-    const typesTree = {
+    export const typesTree = {
       ${Object.entries(typesTree)
         .map(([typeName, fields]) => renderTypesTreeEntry(typesTree, typeName, fields))
         .filter(Boolean)
@@ -408,7 +421,7 @@ function emitClientJs(schema: PartitionedSchema, options: Omit<IClientOptions, '
     // Schema Resolution Tree
     ${getTypesTreeCode(schema.forInputExtraction)}
 
-    export function create${Case.pascal(clientName)}({ url: initialUrl, transport } = {}) {
+    export function create${Case.pascal(clientName)}({ url: initialUrl, transport, persistedTransport } = {}) {
       let verbose = ${Boolean(options.verbose)}
       let headers = {}
       let url = initialUrl ?? '${options.endpoint}'
@@ -422,7 +435,7 @@ function emitClientJs(schema: PartitionedSchema, options: Omit<IClientOptions, '
       let errorsParser = ${options.errorsParser}
       // noinspection JSUnusedLocalSymbols
       let apiEndpoint = getApiEndpointCreator({
-        getClient: () => ({ url, headers, retryConfig, transport }),
+        getClient: () => ({ url, headers, retryConfig, transport, persistedTransport }),
         requestListeners,
         responseListeners,
         maxAge: 30000,
@@ -531,6 +544,7 @@ function emitClientTypings(schema: PartitionedSchema, clientName: string): strin
       .map(it => gqlSchemaToCode(it, { selection: true, outputType: 'ts' }))
       .join('\n')}
 
+    export declare const typesTree: Record<string, any>
     export declare function create${Case.pascal(clientName)}(options?: GeneratedClientOptions): typeof ${clientName}
 
     export declare const ${clientName}: {

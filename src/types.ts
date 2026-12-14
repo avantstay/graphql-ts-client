@@ -37,6 +37,7 @@ export type RequestRetry = {
 export type RequestListenerInfo = {
   queryName: string
   query: string
+  documentId?: string
   variables: any
   headers: { [key: string]: string }
   retry?: RequestRetry
@@ -46,6 +47,7 @@ export type IRequestListener = (info: RequestListenerInfo) => void | Promise<voi
 export type ResponseListenerInfo = {
   queryName: string
   query: string
+  documentId?: string
   variables: any
   response: ResponseData
 }
@@ -255,6 +257,28 @@ export type OperationTransportRequest = {
   params: { _q: string; _retrial?: number }
 }
 
+/** A serialized operation for transports that accept either full GraphQL documents or persisted document IDs. */
+export type PersistedOperationTransportBody =
+  | {
+      query: string
+      documentId?: undefined
+      variables: Readonly<Record<string, unknown>>
+      operationName: string
+    }
+  | {
+      documentId: string
+      query?: undefined
+      variables: Readonly<Record<string, unknown>>
+      operationName: string
+    }
+
+export type PersistedOperationTransportRequest = {
+  url: string
+  body: PersistedOperationTransportBody
+  headers: Record<string, string>
+  params: { _q: string; _retrial?: number }
+}
+
 /** The GraphQL envelope returned by a transport. HTTP failures should resolve with their status and body. */
 export type GraphQLResponseBody = {
   data?: any
@@ -272,14 +296,21 @@ export type OperationTransportResponse = {
 /** Performs one attempt. The caller owns network I/O and transport policy; rejected promises propagate to raw(). */
 export type OperationTransport = (request: OperationTransportRequest) => Promise<OperationTransportResponse>
 
+/** Performs one attempt for clients that may send persisted document IDs in place of `query`. */
+export type PersistedOperationTransport = (
+  request: PersistedOperationTransportRequest
+) => Promise<OperationTransportResponse>
+
 /** Runtime options for a new, independent generated client. Omit transport to use the existing Axios implementation. */
 export type GeneratedClientOptions = {
   url?: string
   transport?: OperationTransport
+  persistedTransport?: PersistedOperationTransport
 }
 
 export type ClientConfig = {
   transport?: OperationTransport
+  persistedTransport?: PersistedOperationTransport
   url: string
   headers: {
     [key: string]: string
@@ -299,6 +330,7 @@ export type ClientConfig = {
 
 export type LogInfo = {
   query: string
+  documentId?: string
   variables: any
   formatGraphQL: any
   kind: string

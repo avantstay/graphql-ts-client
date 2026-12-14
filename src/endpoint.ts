@@ -1,7 +1,7 @@
 import fromPairs from 'lodash/fromPairs.js'
 import memoize from 'moize'
 import { graphqlRequest } from './graphqlRequest'
-import { jsonToGraphQLQuery } from './jsonToGraphQLQuery'
+import { extractPersistedVariables, jsonToGraphQLQuery } from './jsonToGraphQLQuery'
 import { logRequest } from './logging'
 import { Classification } from './settle/classify'
 import { attachClassification, ClassifiedRawResponse, settleRawResult, settleThrown } from './settle/settleRaw'
@@ -47,6 +47,8 @@ type CallOptionInput = {
   __url?: string
   __signal?: AbortSignal
   __settledSources?: unknown
+  __documentId?: string
+  __persistedAllArgs?: readonly string[]
 }
 
 export function readCallOptions(jsonQuery: unknown): {
@@ -56,6 +58,8 @@ export function readCallOptions(jsonQuery: unknown): {
   url?: string
   signal?: AbortSignal
   settledSources: unknown
+  documentId?: string
+  persistedAllArgs?: readonly string[]
 } {
   const options = (jsonQuery ?? {}) as CallOptionInput
   return {
@@ -65,6 +69,8 @@ export function readCallOptions(jsonQuery: unknown): {
     url: options.__url,
     signal: options.__signal,
     settledSources: options.__settledSources,
+    documentId: options.__documentId,
+    persistedAllArgs: options.__persistedAllArgs,
   }
 }
 
@@ -102,6 +108,7 @@ type ApiEndpointCreator = {
 export type PreparedCall = {
   alias: string
   query: string
+  documentId?: string
   variables: Record<string, unknown>
   url: string
   signal?: AbortSignal
@@ -125,21 +132,44 @@ export async function prepareCall(
   queryName: string,
   jsonQuery: unknown
 ): Promise<PreparedCall> {
-  const { alias: aliasOption, shouldRetry, requestHeaders, url: urlOption, signal } = readCallOptions(jsonQuery)
+  const {
+    alias: aliasOption,
+    shouldRetry,
+    requestHeaders,
+    url: urlOption,
+    signal,
+    documentId,
+    persistedAllArgs,
+  } = readCallOptions(jsonQuery)
+  if (documentId !== undefined && documentId.trim() === '') {
+    throw new Error('__documentId must be a non-empty string')
+  }
   const alias = aliasOption ?? queryName
   const document = stripCallOptions(jsonQuery as Record<string, unknown> | undefined)
-  const { query, variables } = jsonToGraphQLQuery({
-    kind,
-    queryName,
-    alias: aliasOption,
-    jsonQuery: document,
-    typesTree: apiConfig.typesTree,
-  })
+  const { query, variables } = documentId
+    ? {
+        query: '',
+        variables: extractPersistedVariables({
+          kind,
+          queryName,
+          jsonQuery: document,
+          typesTree: apiConfig.typesTree,
+          allArgsPaths: persistedAllArgs,
+        }),
+      }
+    : jsonToGraphQLQuery({
+        kind,
+        queryName,
+        alias: aliasOption,
+        jsonQuery: document,
+        typesTree: apiConfig.typesTree,
+      })
 
   const prepareAttempt = async (retry?: RequestRetry) => {
     const info: RequestListenerInfo = {
       queryName: alias,
-      query: apiConfig.formatGraphQL(query),
+      query: documentId ? '' : apiConfig.formatGraphQL(query),
+      ...(documentId ? { documentId } : {}),
       variables,
       headers: { ...requestHeaders },
       ...(retry ? { retry } : {}),
@@ -158,12 +188,13 @@ export async function prepareCall(
   return {
     alias,
     query,
+    documentId,
     variables,
     url: urlOption ?? clientConfig.url,
     signal,
     shouldRetry,
     clientConfig,
-    logOptions: { kind, queryName: alias, formatGraphQL: apiConfig.formatGraphQL, query, variables },
+    logOptions: { kind, queryName: alias, formatGraphQL: apiConfig.formatGraphQL, query, documentId, variables },
     headersFor,
     lastAttempt: () => lastAttempt,
   }
@@ -221,6 +252,7 @@ function createRequestEndpoint<Selectable, Result, Ignored>(
         client: { ...call.clientConfig, url: call.url },
         headersFor: call.headersFor,
         query: call.query,
+        documentId: call.documentId,
         variables: call.variables,
         errorsParser: apiConfig.errorsParser,
       })
