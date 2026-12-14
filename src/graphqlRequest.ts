@@ -35,9 +35,7 @@ async function postOperation({
 }) {
   const infoParams = { _q: queryName, ...(trial > 0 ? { _retrial: trial + 1 } : {}) }
   const headers = { 'Content-Type': 'application/json', ...client.headers, ...requestHeaders }
-  const body = documentId
-    ? { documentId, variables, operationName: queryName }
-    : { query, variables, operationName: queryName }
+  const body = documentId ? { documentId, variables, operationName: queryName } : { query, variables, operationName: queryName }
   let transportResponse: { data?: GraphQLResponseBody; headers: any; status: number }
   if (client.persistedTransport) {
     transportResponse = await client.persistedTransport({

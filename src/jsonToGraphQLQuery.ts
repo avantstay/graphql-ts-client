@@ -241,12 +241,7 @@ function extractVariables({
   return occurrences
 }
 
-function toGraphql(
-  jsonQuery: any,
-  path: string,
-  bindingsByPath: Map<string, Map<string, string>>,
-  persisted = false
-): string {
+function toGraphql(jsonQuery: any, path: string, bindingsByPath: Map<string, Map<string, string>>, persisted = false): string {
   const fieldEntries = entries(jsonQuery).filter(
     ([fieldName, fieldValue]) => fieldName !== '__args' && fieldValue !== false && fieldValue !== undefined
   )
@@ -266,9 +261,7 @@ function toGraphql(
   const validArgs = pathBindings ? Array.from(pathBindings.entries()) : []
   if (persisted) validArgs.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 
-  const argsQuery = validArgs.length
-    ? `(${validArgs.map(([argName, varRef]) => `${argName}:${varRef}`).join(',')})`
-    : ''
+  const argsQuery = validArgs.length ? `(${validArgs.map(([argName, varRef]) => `${argName}:${varRef}`).join(',')})` : ''
 
   return `${argsQuery} ${fields ? `{ ${fields} }` : ''}`
 }

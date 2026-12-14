@@ -297,9 +297,7 @@ export type OperationTransportResponse = {
 export type OperationTransport = (request: OperationTransportRequest) => Promise<OperationTransportResponse>
 
 /** Performs one attempt for clients that may send persisted document IDs in place of `query`. */
-export type PersistedOperationTransport = (
-  request: PersistedOperationTransportRequest
-) => Promise<OperationTransportResponse>
+export type PersistedOperationTransport = (request: PersistedOperationTransportRequest) => Promise<OperationTransportResponse>
 
 /** Runtime options for a new, independent generated client. Omit transport to use the existing Axios implementation. */
 export type GeneratedClientOptions = {
